@@ -158,23 +158,28 @@ defmodule NimbleParsec.Compiler do
           body
       end
 
+    {input_acc, output_acc} =
+      if config.replace do
+        {[], quote(do: _)}
+      else
+        quote(do: {acc, acc})
+      end
+
+    args = quote(do: [rest, unquote(input_acc), [], context, line, offset])
+
     call =
       case parsec do
         {mod, fun} ->
-          quote do
-            unquote(mod).unquote(:"#{fun}__0")(rest, acc, [], context, line, offset)
-          end
+          quote(do: unquote(mod).unquote(:"#{fun}__0")(unquote_splicing(args)))
 
         fun ->
-          quote do
-            unquote(:"#{fun}__0")(rest, acc, [], context, line, offset)
-          end
+          {:"#{fun}__0", [], args}
       end
 
     body =
       quote generated: true do
         case unquote(call) do
-          {:ok, acc, rest, context, line, offset} ->
+          {:ok, unquote(output_acc), rest, context, line, offset} ->
             unquote(next)(rest, acc, stack, context, line, offset)
 
           {:error, _, _, _, _, _} = error ->
@@ -220,6 +225,31 @@ defmodule NimbleParsec.Compiler do
     end
   end
 
+  # Ignored combinators leave the accumulator untouched. A replacement
+  # only needs to prepend its value once the inner parser succeeds.
+  defp compile_unbound_combinator(
+         {:traverse, combinators, kind, traversal},
+         current,
+         step,
+         config
+       )
+       when kind == :constant or config.replace do
+    {defs, inline, last, step} =
+      compile(combinators, [], [], current, step, %{config | replace: true})
+
+    case traversal do
+      [{NimbleParsec, :__constant__, [[value]]} | _] when not config.replace ->
+        {next, step} = build_next(step, config)
+        head = quote(do: [rest, acc, stack, context, line, offset])
+        args = quote(do: [rest, [unquote(value) | acc], stack, context, line, offset])
+        def = {last, head, true, {next, [], args}}
+        {Enum.reverse([def | defs]), [{last, @arity} | inline], next, step, :catch_none}
+
+      _ ->
+        {Enum.reverse(defs), inline, last, step, :catch_none}
+    end
+  end
+
   defp compile_unbound_combinator(
          {:traverse, combinators, kind, traversal},
          current,
@@ -227,7 +257,6 @@ defmodule NimbleParsec.Compiler do
          config
        ) do
     fun = &traverse(traversal, &1, &2, &3, &4, &5, &6, config)
-    config = if kind == :constant, do: put_in(config.replace, true), else: config
     compile_unbound_traverse(combinators, kind, current, step, config, fun)
   end
 
@@ -290,7 +319,7 @@ defmodule NimbleParsec.Compiler do
   end
 
   defp compile_unbound_combinator({:times, combinators, count}, current, step, config) do
-    if all_no_context_combinators?(combinators) do
+    if all_no_context_combinators?(combinators, true) do
       compile_bound_times(combinators, count, current, step, config)
     else
       compile_unbound_times(combinators, count, current, step, config)
@@ -301,7 +330,10 @@ defmodule NimbleParsec.Compiler do
     {failure, step} = build_next(step, config)
     config = %{config | catch_all: failure, acc_depth: 0}
 
-    if all_no_context_combinators?(combinators) do
+    while = apply_mfa(while, quote(do: [rest, context, line, offset]))
+    allow_choice? = compile_time_repeat_while(while) == :cont
+
+    if all_no_context_combinators?(combinators, allow_choice?) do
       compile_bound_repeat(combinators, while, current, failure, step, config)
     else
       compile_unbound_repeat(combinators, while, current, failure, step, config)
@@ -414,13 +446,6 @@ defmodule NimbleParsec.Compiler do
 
     inline = [{current, @arity}, {last, @arity} | inline]
     {Enum.reverse([last_def | defs]), inline, next, step, :catch_none}
-  end
-
-  defp traverse(_traversal, next, _, user_acc, _, _, _, %{replace: true}) do
-    quote do
-      _ = unquote(user_acc)
-      unquote(next)(rest, acc, stack, context, line, offset)
-    end
   end
 
   defp traverse(traversal, next, rest, user_acc, context, line, offset, config) do
@@ -578,21 +603,32 @@ defmodule NimbleParsec.Compiler do
   ## Repeat
 
   defp compile_bound_repeat(combinators, while, current, failure, step, config) do
-    {defs, recur, next, step} =
-      case apply_mfa(while, quote(do: [rest, context, line, offset])) do
+    {defs, next, step} =
+      case while do
         {:cont, quote(do: context)} ->
-          {[], current, current, step}
+          {[], current, step}
 
         quoted ->
           {next, step} = build_next(step, config)
           head = args = quote(do: [rest, acc, stack, context, line, offset])
           body = repeat_while(quoted, next, args, failure, args)
-          {[{current, head, true, body}], current, next, step}
+          {[{current, head, true, body}], next, step}
       end
 
     {defs, inline, success, step} = compile(combinators, defs, [], next, step, config)
-    def = build_proxy_to(success, recur, 0)
-    {Enum.reverse([def | defs]), [{success, @arity} | inline], failure, step, :catch_none}
+
+    # Bound matches allocate their success continuation last and call it
+    # directly. Redirect those calls to the loop so step - 1 can be reused.
+    defs =
+      Enum.reduce(defs, [], fn
+        {name, head, guards, {^success, [], args}}, acc ->
+          [{name, head, guards, {current, [], args}} | acc]
+
+        def, acc ->
+          [def | acc]
+      end)
+
+    {defs, inline, failure, step - 1, :catch_none}
   end
 
   defp compile_unbound_repeat(combinators, while, current, failure, step, config) do
@@ -605,7 +641,6 @@ defmodule NimbleParsec.Compiler do
     body = {next, [], args}
     failure_def = {failure, head, true, body}
 
-    while = apply_mfa(while, quote(do: [rest, context, line, offset]))
     cont = quote(do: {rest, acc, context, line, offset})
 
     head =
@@ -821,23 +856,22 @@ defmodule NimbleParsec.Compiler do
   # in the middle, then we can compile to an optimized version of
   # repeat and times.
   #
-  # For example, a lookahead at the beginning doesn't need a context.
-  # A choice that is bound doesn't need one either.
-  defp all_no_context_combinators?([{:lookahead, look_combinators, _} | combinators]) do
-    all_bound_combinators?(look_combinators) and
-      all_no_context_combinators_next?(combinators)
+  # A leading lookahead consumes no input. A choice can be matched in one
+  # step only if each alternative is bound and nothing follows it that
+  # could fail. Keep the saved state for choices with a repeat_while callback.
+  defp all_no_context_combinators?([{:lookahead, look, _} | rest], allow_choice?) do
+    single_match?(look, allow_choice?) and single_match?(rest, allow_choice?)
   end
 
-  defp all_no_context_combinators?(combinators) do
-    all_no_context_combinators_next?(combinators)
+  defp all_no_context_combinators?(combinators, allow_choice?) do
+    single_match?(combinators, allow_choice?)
   end
 
-  defp all_no_context_combinators_next?([{:choice, choice_combinators, _} | combinators]) do
-    all_bound_combinators?(choice_combinators) and
-      all_no_context_combinators_next?(combinators)
+  defp single_match?([{:choice, choices, _}], true) do
+    Enum.all?(choices, &all_bound_combinators?/1)
   end
 
-  defp all_no_context_combinators_next?(combinators) do
+  defp single_match?(combinators, _allow_choice?) do
     all_bound_combinators?(combinators)
   end
 
@@ -862,9 +896,15 @@ defmodule NimbleParsec.Compiler do
     head = quote(do: [unquote(bin), acc, stack, context, comb__line, comb__offset])
     body = {next, [], args}
 
-    guards = guards_list_to_quoted(guards)
-    def = {current, head, guards, body}
-    {[def], [], next, step, :catch_all}
+    # An empty match without eos accepts every binary. Preserve any
+    # enclosing combinator's fallback, but don't emit an unreachable error.
+    catch_all =
+      if inputs == [] and not metadata.eos and config.catch_all == nil,
+        do: :catch_none,
+        else: :catch_all
+
+    def = {current, head, guards_list_to_quoted(guards), body}
+    {[def], [], next, step, catch_all}
   end
 
   defp compile_bound_bin_pattern(inputs, %{eos: eos?}, var) do
