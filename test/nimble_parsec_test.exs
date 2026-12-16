@@ -445,6 +445,28 @@ defmodule NimbleParsecTest do
                |> times(1)
                |> ignore
 
+    defcombinatorp :separator, string("\n") |> post_traverse(:mark_separator)
+
+    defparsecp :discard_traversals,
+               ignore(post_traverse(string("a"), :mark_separator))
+               |> replace(pre_traverse(string("b"), :mark_separator), :token)
+
+    defp mark_separator(rest, tokens, context, _line, _offset) do
+      {rest, tokens, Map.put(context, :separator, true)}
+    end
+
+    defparsecp :ignore_separator,
+               string("a")
+               |> ignore(parsec(:separator))
+               |> string("b")
+
+    defparsecp :ignore_fallback,
+               string("a")
+               |> choice([
+                 ignore(parsec(:separator) |> string("!")),
+                 string("\nb")
+               ])
+
     test "returns ok/error" do
       assert runtime_ignore("abc") == {:ok, [], "", %{}, {1, 0}, 3}
       error = "expected ASCII character in the range \"a\" to \"z\""
@@ -455,6 +477,20 @@ defmodule NimbleParsecTest do
       assert ignore_one("abc") == {:ok, [], "bc", %{}, {1, 0}, 1}
       error = "expected ASCII character"
       assert ignore_one("") == {:error, error, "", %{}, {1, 0}, 0}
+    end
+
+    test "ignoring a parsec preserves earlier tokens and propagates its context and position" do
+      assert ignore_separator("a\nb") == {:ok, ["a", "b"], "", %{separator: true}, {2, 2}, 3}
+      assert ignore_separator("ab") == {:error, "expected string \"\\n\"", "b", %{}, {1, 0}, 1}
+    end
+
+    test "ignore and replace skip traversals applied directly to the discarded tokens" do
+      assert discard_traversals("ab") == {:ok, [:token], "", %{}, {1, 0}, 2}
+    end
+
+    test "backtracking out of ignore restores tokens, context and position" do
+      assert ignore_fallback("a\nb") == {:ok, ["a", "\nb"], "", %{}, {2, 2}, 3}
+      assert ignore_fallback("a\n!") == {:ok, ["a"], "", %{separator: true}, {2, 2}, 3}
     end
 
     test "is not bound" do
@@ -477,6 +513,11 @@ defmodule NimbleParsecTest do
       assert compile_replace_empty("TO") == {:ok, ["OTHER"], "TO", %{}, {1, 0}, 0}
     end
 
+    test "an unconditional empty match needs no error clause" do
+      {defs, _} = NimbleParsec.Compiler.compile(:empty_match, replace(empty(), "OTHER"), [])
+      assert length(defs) == 2
+    end
+
     test "properly counts newlines" do
       assert compile_replace_with_newline("T\nO") == {:ok, ["OTHER"], "", %{}, {2, 2}, 3}
       assert compile_replace_with_newline("T\nOC") == {:ok, ["OTHER"], "C", %{}, {2, 2}, 3}
@@ -496,6 +537,19 @@ defmodule NimbleParsecTest do
                ascii_char([?a..?z])
                |> times(min: 1)
                |> replace("OTHER")
+
+    defparsecp :nested_replace,
+               string("[")
+               |> replace(repeat(replace(parsec(:separator), :inner)), {:outer, 1, 2})
+               |> string("]"),
+               inline: true
+
+    test "nested replacements emit only the outer value, even for zero matches" do
+      assert nested_replace("[\n\n]") ==
+               {:ok, ["[", {:outer, 1, 2}, "]"], "", %{separator: true}, {3, 3}, 4}
+
+      assert nested_replace("[]") == {:ok, ["[", {:outer, 1, 2}, "]"], "", %{}, {1, 0}, 2}
+    end
 
     test "returns ok/error" do
       assert runtime_replace("abc") == {:ok, ["OTHER"], "", %{}, {1, 0}, 3}
@@ -1134,6 +1188,29 @@ defmodule NimbleParsecTest do
   describe "repeat/2 combinator" do
     defparsecp :repeat_digits, repeat(ascii_char([?0..?9]) |> ascii_char([?0..?9]))
 
+    delimiter = choice([string("]"), string(")")])
+
+    defparsecp :repeat_escaped,
+               string("[")
+               |> repeat(lookahead_not(delimiter) |> choice([string("\\]"), utf8_char([])]))
+               |> concat(delimiter)
+
+    pair = choice([string("a"), string("b")]) |> string("!")
+    defparsecp :repeat_pair, repeat(pair)
+    defparsecp :times_pair, times(pair, max: 3)
+
+    test "repeated choices stop before the lookahead delimiter" do
+      assert repeat_escaped("[á\\]\n]x") ==
+               {:ok, ["[", ?á, "\\]", ?\n, "]"], "x", %{}, {2, 6}, 7}
+
+      assert repeat_escaped("[a)b") == {:ok, ["[", ?a, ")"], "b", %{}, {1, 0}, 3}
+    end
+
+    test "failure after a choice rolls back the whole iteration" do
+      assert repeat_pair("a!b?") == {:ok, ["a", "!"], "b?", %{}, {1, 0}, 2}
+      assert times_pair("a!b?") == {:ok, ["a", "!"], "b?", %{}, {1, 0}, 2}
+    end
+
     ascii_to_string = map(ascii_char([?0..?9]), :to_string)
     defparsecp :repeat_digits_to_string, repeat(ascii_to_string)
 
@@ -1204,6 +1281,14 @@ defmodule NimbleParsecTest do
                  {:n_times, []}
                )
 
+    defparsecp :repeat_while_choice,
+               repeat_while(choice([string("a"), string("\n")]), {:n_times, []})
+
+    test "a choice restores the saved position and tokens when the callback halts" do
+      assert repeat_while_choice("a\nab", context: %{count: 3}) ==
+               {:ok, ["a", "\n"], "ab", %{count: 0}, {2, 2}, 2}
+    end
+
     test "returns ok/error" do
       assert repeat_while_digits("1245") == {:ok, [?1, ?2, ?4, ?5], "", %{}, {1, 0}, 4}
       assert repeat_while_digits("12345") == {:ok, [?1, ?2], "345", %{}, {1, 0}, 2}
@@ -1263,6 +1348,17 @@ defmodule NimbleParsecTest do
   describe "times/2 combinator" do
     defparsecp :times_digits, times(ascii_char([?0..?9]) |> ascii_char([?0..?9]), max: 4)
     defparsecp :times_choice, times(choice([ascii_char([?0..?4]), ascii_char([?5..?9])]), max: 4)
+
+    words = choice([string("a"), string("bb")])
+    defparsecp :two_words, times(words, 2)
+    defparsecp :up_to_two_words, times(words, max: 2)
+
+    test "a partial second choice fails only when required" do
+      assert two_words("ab") ==
+               {:error, ~s(expected string "a" or string "bb"), "b", %{}, {1, 0}, 1}
+
+      assert up_to_two_words("ab") == {:ok, ["a"], "b", %{}, {1, 0}, 1}
+    end
 
     defparsecp :choice_times,
                choice([
@@ -1587,6 +1683,11 @@ defmodule NimbleParsecTest do
 
     defparsecp :parsec_remote_repeat, repeat(parsec({Remote, :parsec_remote}))
     defparsecp :parsec_export_repeat, repeat(parsec({Remote, :parsec_export}))
+    defparsecp :parsec_remote_ignore, string("a") |> ignore(parsec({Remote, :parsec_remote}))
+
+    test "ignores only the remote combinator's tokens" do
+      assert parsec_remote_ignore("abc") == {:ok, ["a"], "c", %{}, {1, 0}, 2}
+    end
 
     test "returns ok/error with repeat" do
       assert parsec_remote_repeat("az") == {:ok, ["97", "122"], "", %{}, {1, 0}, 2}
@@ -1685,17 +1786,13 @@ defmodule NimbleParsecTest do
   end
 
   defp bound?(document) do
-    {defs, _} = NimbleParsec.Compiler.compile(:not_used, document, [])
-
-    assert length(defs) == 3,
-           "Expected #{inspect(document)} to contain 3 clauses, got #{length(defs)}"
+    # A bound combinator merges with the prefix into one match, its error
+    # clause and the final success clause. A loop alone can also have three.
+    {defs, _} = NimbleParsec.Compiler.compile(:not_used, concat(string("prefix"), document), [])
+    length(defs) == 3
   end
 
-  defp not_bound?(document) do
-    {defs, _} = NimbleParsec.Compiler.compile(:not_used, document, [])
-
-    assert length(defs) != 3, "Expected #{inspect(document)} to contain greater than 3 clauses"
-  end
+  defp not_bound?(document), do: not bound?(document)
 
   def error_when_last_is_z(rest, acc, %{} = context, {line, line_offset}, byte_offset)
       when is_binary(rest) and is_integer(line) and is_integer(line_offset) and

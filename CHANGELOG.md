@@ -4,6 +4,11 @@
 
 ### Enhancements
 
+  * Generate fewer functions for `ignore/2` and `replace/3` by skipping the
+    accumulator stack when the inner tokens are discarded
+  * Compile simple repetitions as direct recursive calls. `repeat/2` and
+    `times/3` can now skip saving parser state when repeating a `choice/2`
+    whose alternatives each match in a single step
   * Compile `ascii_string/3` and `utf8_string/3` with `:min`/`:max` over a character
     class that cannot match a newline into a scan plus a single slice of the input,
     rather than accumulating a codepoint list and joining it. Between 1.1x and 7.6x
