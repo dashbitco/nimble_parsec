@@ -650,7 +650,7 @@ defmodule NimbleParsec do
       #=> {:ok, [?1, ?a], "", %{}, {1, 0}, 2}
 
       MyParser.digit_and_lowercase("a1")
-      #=> {:error, "expected ASCII character in the range '0' to '9', followed by ASCII character in the range 'a' to 'z'", "a1", %{}, {1, 0}, 0}
+      #=> {:error, "expected ASCII character in the range \"0\" to \"9\", followed by ASCII character in the range \"a\" to \"z\"", "a1", %{}, {1, 0}, 0}
 
   """
   @spec ascii_char([range]) :: t
@@ -683,10 +683,10 @@ defmodule NimbleParsec do
       end
 
       MyParser.digit_and_utf8("1é")
-      #=> {:ok, [?1, ?é], "", %{}, {1, 0}, 2}
+      #=> {:ok, [?1, ?é], "", %{}, {1, 0}, 3}
 
       MyParser.digit_and_utf8("a1")
-      #=> {:error, "expected utf8 codepoint in the range '0' to '9', followed by utf8 codepoint", "a1", %{}, {1, 0}, 0}
+      #=> {:error, "expected utf8 codepoint in the range \"0\" to \"9\", followed by utf8 codepoint", "a1", %{}, {1, 0}, 0}
 
   """
   @spec utf8_char([range]) :: t
@@ -716,7 +716,7 @@ defmodule NimbleParsec do
       #=> {:ok, [?1, ?a], "", %{}, {1, 0}, 2}
 
       MyParser.digit_and_lowercase("a1")
-      #=> {:error, "expected a digit followed by lowercase letter", "a1", %{}, {1, 0}, 0}
+      #=> {:error, "expected digit followed by lowercase letter", "a1", %{}, {1, 0}, 0}
 
   """
   @spec label(t, String.t()) :: t
@@ -749,7 +749,7 @@ defmodule NimbleParsec do
       #=> {:ok, [12], "3", %{}, {1, 0}, 2}
 
       MyParser.two_digits_integer("1a3")
-      #=> {:error, "expected ASCII character in the range '0' to '9', followed by ASCII character in the range '0' to '9'", "1a3", %{}, {1, 0}, 0}
+      #=> {:error, "expected ASCII character in the range \"0\" to \"9\", followed by ASCII character in the range \"0\" to \"9\"", "1a3", %{}, {1, 0}, 0}
 
   With min and max:
 
@@ -760,10 +760,10 @@ defmodule NimbleParsec do
       end
 
       MyParser.two_digits_integer("123")
-      #=> {:ok, [123], "", %{}, {1, 0}, 2}
+      #=> {:ok, [123], "", %{}, {1, 0}, 3}
 
       MyParser.two_digits_integer("1a3")
-      #=> {:error, "expected ASCII character in the range '0' to '9', followed by ASCII character in the range '0' to '9'", "1a3", %{}, {1, 0}, 0}
+      #=> {:error, "expected ASCII character in the range \"0\" to \"9\", followed by ASCII character in the range \"0\" to \"9\"", "1a3", %{}, {1, 0}, 0}
 
   If the size of the integer has a min and max close to each other, such as
   from 2 to 4 or from 1 to 2, using choice may emit more efficient code:
@@ -866,7 +866,7 @@ defmodule NimbleParsec do
       end
 
       MyParser.two_letters("áé")
-      #=> {:ok, ["áé"], "", %{}, {1, 0}, 3}
+      #=> {:ok, ["áé"], "", %{}, {1, 0}, 4}
 
   """
   @spec utf8_string([range], pos_integer | [min_and_max]) :: t
@@ -1368,7 +1368,7 @@ defmodule NimbleParsec do
       #=> {:ok, ["T"], "", %{}, {1, 0}, 1}
 
       MyParser.string_t("not T")
-      #=> {:error, "expected a string \"T\"", "not T", %{}, {1, 0}, 0}
+      #=> {:error, "expected string \"T\"", "not T", %{}, {1, 0}, 0}
 
   """
   @spec string(binary) :: t
@@ -1390,7 +1390,7 @@ defmodule NimbleParsec do
       end
 
       MyParser.ignorable("T12")
-      #=> {:ok, [12], "", %{}, {1, 0}, 2}
+      #=> {:ok, [12], "", %{}, {1, 0}, 3}
 
   """
   @spec ignore(t) :: t
@@ -1415,11 +1415,11 @@ defmodule NimbleParsec do
       defmodule MyParser do
         import NimbleParsec
 
-        defparsec :replaceable, string("T") |> replace("OTHER") |> integer(2, 2)
+        defparsec :replaceable, string("T") |> replace("OTHER") |> integer(2)
       end
 
       MyParser.replaceable("T12")
-      #=> {:ok, ["OTHER", 12], "", %{}, {1, 0}, 2}
+      #=> {:ok, ["OTHER", 12], "", %{}, {1, 0}, 3}
 
   """
   @spec replace(t, term) :: t
@@ -1626,7 +1626,7 @@ defmodule NimbleParsec do
     [{:repeat, Enum.reverse(to_repeat), while, opts[:gen_times]} | combinator]
   end
 
-  @doc """
+  @doc ~S"""
   Allow the combinator given on `to_repeat` to appear at least, at most
   or exactly a given amount of times.
 
@@ -1645,7 +1645,7 @@ defmodule NimbleParsec do
       #=> {:ok, [?a, ?b], "12", %{}, {1, 0}, 2}
 
       MyParser.minimum_lower("a123")
-      #=> {:ok, [], "a123", %{}, {1, 0}, 0}
+      #=> {:error, "expected ASCII character in the range \"a\" to \"z\", followed by ASCII character in the range \"a\" to \"z\"", "a123", %{}, {1, 0}, 0}
 
   """
   @spec times(t, pos_integer | [min_and_max]) :: t
