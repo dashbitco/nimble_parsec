@@ -21,6 +21,8 @@
   * `ascii_string/3` and `utf8_string/3` nested in `choice/2`, `lookahead/2` or
     `lookahead_not/2` now produce an error message naming the character class once,
     instead of repeating it `:min` plus one times
+  * `eventually/2` no longer skips a match that starts inside the input consumed
+    by a previous failed attempt
 
 ## v1.4.2 (2025-01-21)
 

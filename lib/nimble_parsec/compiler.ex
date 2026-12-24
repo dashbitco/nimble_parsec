@@ -563,24 +563,47 @@ defmodule NimbleParsec.Compiler do
   ## Eventually
 
   defp compile_eventually(combinators, current, step, config) do
-    # First add the initial accumulator to the stack
+    {_, _, _, catch_all} = build_catch_all(:positive, current, combinators, config)
+
+    # If the combinators may fail after consuming input, we need to keep
+    # where each attempt started, so the next one starts a byte after it.
+    {state, failure_head} =
+      if all_no_context_combinators?(combinators, true) or fails_only_at_start?(combinators) do
+        {quote(do: acc),
+         fn rest -> quote(do: [unquote(rest), _, [acc | stack], context, line, offset]) end}
+      else
+        {quote(do: {rest, acc, context, line, offset}),
+         fn rest ->
+           quote(do: [_, _, [{unquote(rest), acc, context, line, offset} | stack], _, _, _])
+         end}
+      end
+
+    # First add the initial state to the stack
     {entrypoint, step} = build_next(step, config)
     head = quote(do: [rest, acc, stack, context, line, offset])
-    args = quote(do: [rest, acc, [acc | stack], context, line, offset])
+    args = quote(do: [rest, acc, [unquote(state) | stack], context, line, offset])
     body = {entrypoint, [], args}
     current_def = {current, head, true, body}
 
     # Now define the failure point which will recur
     {failure, step} = build_next(step, config)
-    failure_def = build_eventually_next_def(entrypoint, failure)
-    config = update_in(config.acc_depth, &(&1 + 1))
-    catch_all_def = build_catch_all(:positive, failure, combinators, config)
+    head = failure_head.(quote(do: <<byte, rest::binary>>))
+    failure_def = {failure, head, true, build_eventually_next(entrypoint, args)}
+
+    # We need to do this dance because of unused variables
+    body =
+      quote do
+        _ = {acc, stack}
+        unquote(catch_all)
+      end
+
+    catch_all_def = {failure, failure_head.(quote(do: rest)), true, body}
 
     # And compile down the inner combinators
     config = %{config | catch_all: failure, acc_depth: 0}
     {defs, inline, success, step} = compile(combinators, [], [], entrypoint, step, config)
 
-    # In the exit remove the accumulator from the stack
+    # In the exit remove the state from the stack
     {exitpoint, step} = build_next(step, config)
     head = quote(do: [rest, acc, [_ | stack], context, line, offset])
     args = quote(do: [rest, acc, stack, context, line, offset])
@@ -592,12 +615,39 @@ defmodule NimbleParsec.Compiler do
     {defs, inline, exitpoint, step, :catch_none}
   end
 
-  defp build_eventually_next_def(entrypoint, failure) do
-    head = quote(do: [<<byte, rest::binary>>, _acc, [acc | _] = stack, context, line, offset])
+  defp build_eventually_next(entrypoint, args) do
     offset = add_offset(quote(do: offset), 1)
     line = add_line(quote(do: line), offset, quote(do: byte))
-    body = {entrypoint, [], quote(do: [rest, acc, stack, context]) ++ [line, offset]}
-    {failure, head, true, body}
+
+    quote do
+      line = unquote(line)
+      offset = unquote(offset)
+      unquote({entrypoint, [], args})
+    end
+  end
+
+  # If only the first match can fail, no input is consumed on failure.
+  # Anything we are not sure about is considered to fail later on.
+  defp fails_only_at_start?(combinators) do
+    case take_bound_combinators(combinators) do
+      {[{:string_slice, _, _, _, _, _} | rest], _, _, _, [], _} ->
+        always_succeed?(rest)
+
+      {[{:traverse, inner, _, calls} | rest], _, _, _, [], _} ->
+        fails_only_at_start?(inner) and always_succeed?(rest) and
+          not Enum.any?(calls, &may_return_error?/1)
+
+      {rest, _, _, _, _, _} ->
+        always_succeed?(rest)
+    end
+  end
+
+  defp always_succeed?(combinators) do
+    Enum.all?(combinators, &(match?({:repeat, _, _, _}, &1) or match?({:times, _, _}, &1)))
+  end
+
+  defp may_return_error?({mod, fun, _}) do
+    mod != NimbleParsec or fun in [:__pre_traverse__, :__post_traverse__]
   end
 
   ## Repeat

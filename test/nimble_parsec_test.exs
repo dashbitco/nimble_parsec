@@ -1588,6 +1588,29 @@ defmodule NimbleParsecTest do
                |> integer(min: 1)
                |> eventually()
 
+    hash_integer = string("#") |> integer(min: 1)
+    defparsecp :eventually_partial, eventually(hash_integer)
+    defparsecp :repeat_eventually_partial, repeat(eventually(hash_integer))
+
+    defparsecp :choice_eventually_partial,
+               choice([string("a") |> eventually(hash_integer), string("a##")])
+
+    defparsecp :eventually_partial_newline, eventually(string("a\n") |> integer(min: 1))
+
+    defparsecp :eventually_partial_context,
+               eventually(post_traverse(string("#"), :count_attempt) |> integer(min: 1))
+
+    defparsecp :eventually_error, eventually(post_traverse(integer(min: 1), :two_digits))
+
+    defp two_digits(rest, [int], context, _line, _offset) when int < 100,
+      do: {rest, [int], context}
+
+    defp two_digits(_rest, _acc, _context, _line, _offset), do: {:error, "too large"}
+
+    defp count_attempt(rest, acc, context, _line, _offset) do
+      {rest, acc, Map.update(context, :attempts, 1, &(&1 + 1))}
+    end
+
     test "returns ok/error" do
       assert eventually_integer("let's meet at 12?") == {:ok, [12], "?", %{}, {1, 0}, 16}
 
@@ -1604,6 +1627,29 @@ defmodule NimbleParsecTest do
 
     test "returns ok/error with complex" do
       assert eventually_complex("ohno\nmatch13\n") == {:ok, ["match", 13], "\n", %{}, {2, 5}, 12}
+    end
+
+    test "retries from the next byte after a partial match" do
+      assert eventually_partial("##42") == {:ok, ["#", 42], "", %{}, {1, 0}, 4}
+      assert {:error, _, "", %{}, {1, 0}, 2} = eventually_partial("##")
+
+      assert repeat_eventually_partial("##1 ##2 #") ==
+               {:ok, ["#", 1, "#", 2], " #", %{}, {1, 0}, 7}
+
+      assert choice_eventually_partial("a##1") == {:ok, ["a", "#", 1], "", %{}, {1, 0}, 4}
+      assert choice_eventually_partial("a##") == {:ok, ["a##"], "", %{}, {1, 0}, 3}
+    end
+
+    test "retries from the next byte after a traversal error" do
+      assert eventually_error("a123") == {:ok, [23], "", %{}, {1, 0}, 4}
+    end
+
+    test "restores position and context after a partial match" do
+      assert eventually_partial_newline("a\na\n1") ==
+               {:ok, ["a\n", 1], "", %{}, {3, 4}, 5}
+
+      assert eventually_partial_context("# #1") ==
+               {:ok, ["#", 1], "", %{attempts: 1}, {1, 0}, 4}
     end
   end
 
