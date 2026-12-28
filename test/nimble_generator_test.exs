@@ -82,6 +82,15 @@ defmodule NimbleGeneratorTest do
     assert lookahead_not(string("foo")) |> string("bar") |> generate() == "bar"
   end
 
+  test "eventually" do
+    assert eventually(string("foo")) |> generate() == "foo"
+
+    assert string("a")
+           |> eventually(string("foo") |> string("bar"))
+           |> string("b")
+           |> generate() == "afoobarb"
+  end
+
   test "repeat" do
     parsec = repeat(string("foo"))
     assert eventually?(fn -> generate(parsec) == "" end)

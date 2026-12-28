@@ -376,6 +376,10 @@ defmodule NimbleParsec do
     generate(parsecs, mod, acc)
   end
 
+  defp generate([{:eventually, t} | parsecs], mod, acc) do
+    generate(t ++ parsecs, mod, acc)
+  end
+
   defp generate([{:repeat, t, _, gen} | parsecs], mod, acc) do
     generate(parsecs, mod, gen_times(t, int_random(gen), mod, acc))
   end
