@@ -1588,6 +1588,12 @@ defmodule NimbleParsecTest do
                |> integer(min: 1)
                |> eventually()
 
+    hash_integer = string("#") |> integer(min: 1)
+    defparsecp :eventually_partial, eventually(hash_integer)
+
+    defparsecp :eventually_lookahead_partial,
+               eventually(lookahead(hash_integer) |> concat(hash_integer))
+
     test "returns ok/error" do
       assert eventually_integer("let's meet at 12?") == {:ok, [12], "?", %{}, {1, 0}, 16}
 
@@ -1604,6 +1610,11 @@ defmodule NimbleParsecTest do
 
     test "returns ok/error with complex" do
       assert eventually_complex("ohno\nmatch13\n") == {:ok, ["match", 13], "\n", %{}, {2, 5}, 12}
+    end
+
+    test "resumes after the point of failure of a partial match" do
+      assert {:error, _, "", %{}, {1, 0}, 4} = eventually_partial("##42")
+      assert eventually_lookahead_partial("##42") == {:ok, ["#", 42], "", %{}, {1, 0}, 4}
     end
   end
 

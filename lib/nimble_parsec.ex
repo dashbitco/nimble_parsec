@@ -1505,6 +1505,18 @@ defmodule NimbleParsec do
 
       eventually(ascii_string([?0..?9]))
 
+  However, note attempts do not overlap: if the combinator consumes
+  some input before failing, the next attempt starts one byte after
+  the point of failure, not one byte after where the failed attempt
+  started. For example, `eventually(string("#") |> integer(min: 1))`
+  does not match `"##42"`, because the first attempt consumes both
+  `#` before failing. If matches may start inside a failed attempt,
+  wrap the combinator in a `lookahead/2`, which restores the position
+  on failure, and then parse it:
+
+      hash_integer = string("#") |> integer(min: 1)
+      eventually(lookahead(hash_integer) |> concat(hash_integer))
+
   ## Examples
 
       defmodule MyParser do
