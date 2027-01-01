@@ -340,7 +340,7 @@ defmodule NimbleParsec do
   end
 
   defp generate([{:bin_segment, inclusive, exclusive, modifier} | parsecs], mod, acc) do
-    gen = gen_bin_segment(inclusive, exclusive)
+    gen = gen_bin_segment(inclusive, exclusive, modifier)
 
     gen =
       if modifier == :integer,
@@ -422,21 +422,83 @@ defmodule NimbleParsec do
     gen_times(t, n - 1, mod, [gen | acc])
   end
 
-  defp gen_bin_segment(inclusive, exclusive) do
-    gen =
-      if(inclusive == [], do: [0..255], else: inclusive)
-      |> list_random()
-      |> int_random()
+  # Pick from the codepoints that actually satisfy the ranges instead of
+  # retrying random picks: retrying never terminates when the exclusive
+  # ranges cover every candidate (for example utf8_char(not: 0..255),
+  # whose valid codepoints all lie above the default 0..255 pool).
+  defp gen_bin_segment(inclusive, exclusive, modifier) do
+    allowed =
+      inclusive
+      |> gen_candidate_intervals(modifier)
+      |> subtract_exclusive_ranges(exclusive)
 
-    if Enum.any?(exclusive, &exclude_bin_segment?(&1, gen)) do
-      gen_bin_segment(inclusive, exclusive)
-    else
-      gen
+    allowed =
+      if allowed == [] and inclusive == [] and modifier != :integer do
+        # No inclusive range was given and the preferred 0..255 pool is
+        # fully excluded, so fall back to the remaining codepoints.
+        [{256, 0xD7FF}, {0xE000, 0x10FFFF}]
+        |> subtract_exclusive_ranges(exclusive)
+      else
+        allowed
+      end
+
+    case allowed do
+      [] ->
+        raise ArgumentError,
+              "cannot generate a codepoint satisfying inclusive ranges " <>
+                "#{inspect(inclusive)} and exclusive ranges #{inspect(exclusive)}"
+
+      _ ->
+        {min, max} = list_random(allowed)
+        int_random(min..max)
     end
   end
 
-  defp exclude_bin_segment?({:not, _.._//_ = range}, gen), do: gen in range
-  defp exclude_bin_segment?({:not, char}, gen) when is_integer(char), do: char == gen
+  defp gen_candidate_intervals([], _modifier), do: [{0, 255}]
+
+  defp gen_candidate_intervals(inclusive, modifier) do
+    domain =
+      if modifier == :integer do
+        [{0, 255}]
+      else
+        [{0, 0xD7FF}, {0xE000, 0x10FFFF}]
+      end
+
+    for range <- inclusive,
+        {min, max} = normalize_range(range),
+        {domain_min, domain_max} <- domain,
+        min <= domain_max and max >= domain_min do
+      {max(min, domain_min), min(max, domain_max)}
+    end
+  end
+
+  defp subtract_exclusive_ranges(intervals, exclusive) do
+    Enum.reduce(exclusive, intervals, fn {:not, range}, intervals ->
+      {excluded_min, excluded_max} = normalize_range(range)
+
+      Enum.flat_map(intervals, fn {min, max} ->
+        cond do
+          excluded_max < min or excluded_min > max ->
+            [{min, max}]
+
+          excluded_min <= min and excluded_max >= max ->
+            []
+
+          excluded_min <= min ->
+            [{excluded_max + 1, max}]
+
+          excluded_max >= max ->
+            [{min, excluded_min - 1}]
+
+          true ->
+            [{min, excluded_min - 1}, {excluded_max + 1, max}]
+        end
+      end)
+    end)
+  end
+
+  defp normalize_range(char) when is_integer(char), do: {char, char}
+  defp normalize_range(first..last//_), do: {min(first, last), max(first, last)}
 
   defp int_random(nil), do: Enum.random(0..3)
   defp int_random(_.._//_ = range), do: Enum.random(range)

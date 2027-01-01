@@ -37,6 +37,38 @@ defmodule NimbleGeneratorTest do
     end
   end
 
+  describe "exclusive ranges covering the candidate pool" do
+    test "utf8_char generates codepoints above the excluded pool" do
+      for _ <- 1..10 do
+        assert <<codepoint::utf8>> = utf8_char(not: 0..255) |> generate()
+        assert codepoint > 255
+      end
+    end
+
+    test "utf8_string generates codepoints above the excluded pool" do
+      assert <<first::utf8, second::utf8>> = utf8_string([not: 0..255], 2) |> generate()
+
+      assert first > 255
+      assert second > 255
+    end
+
+    test "ascii_char raises when every codepoint is excluded" do
+      assert_raise ArgumentError, ~r/cannot generate a codepoint/, fn ->
+        ascii_char(not: 0..255) |> generate()
+      end
+
+      assert_raise ArgumentError, ~r/cannot generate a codepoint/, fn ->
+        ascii_char([?a, not: ?a]) |> generate()
+      end
+    end
+
+    test "ascii_string raises when every codepoint is excluded" do
+      assert_raise ArgumentError, ~r/cannot generate a codepoint/, fn ->
+        ascii_string([not: 0..255], 2) |> generate()
+      end
+    end
+  end
+
   test "utf_char" do
     assert eventually?(fn -> utf8_char([?á, ?é]) |> generate() == "á" end)
     assert eventually?(fn -> utf8_char([?á, ?é]) |> generate() == "é" end)
